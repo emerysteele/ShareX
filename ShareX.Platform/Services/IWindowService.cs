@@ -170,6 +170,9 @@ public interface IWindowService
     /// </summary>
     bool KeepScaleFixed(long windowHandle) => false;
 
+    /// <summary>Whether DisplayFusion's desktop application is running in the current session.</summary>
+    bool IsDisplayFusionRunning() => false;
+
     /// <summary>Temporarily hide a capture window from the compositor while its position settles.</summary>
     bool SetCaptureCloaked(long windowHandle, bool cloaked) => false;
 

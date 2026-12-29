@@ -201,6 +201,37 @@ public sealed unsafe class WindowsWindowService : IWindowService
         }
     }
 
+    public bool IsDisplayFusionRunning()
+    {
+        try
+        {
+            using Process current = Process.GetCurrentProcess();
+            int session = current.SessionId;
+            return IsRunningInSession("DisplayFusion.ui", session) || IsRunningInSession("DisplayFusion", session);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Detection is optional. A failed process query must not prevent capture.
+            return false;
+        }
+    }
+
+    private static bool IsRunningInSession(string name, int session)
+    {
+        Process[] processes = Process.GetProcessesByName(name);
+        try
+        {
+            return processes.Any(process => process.SessionId == session);
+        }
+        finally
+        {
+            foreach (Process process in processes)
+            {
+                process.Dispose();
+            }
+        }
+    }
+
     public bool SetCaptureCloaked(long windowHandle, bool cloaked)
     {
         int value = cloaked ? 1 : 0;

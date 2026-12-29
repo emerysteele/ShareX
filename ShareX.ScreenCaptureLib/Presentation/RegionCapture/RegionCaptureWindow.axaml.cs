@@ -144,6 +144,7 @@ public partial class RegionCaptureWindow : Window
     private bool _closing;
     private bool _opened;
     private DispatcherTimer? _originTimer;
+    private bool _useDisplayFusionWorkaround;
     private bool _restoringOrigin;
     private int _timerCorrections;
     private IntPtr _cloakedHandle;
@@ -283,7 +284,9 @@ public partial class RegionCaptureWindow : Window
         }
 
         // Let the taskbar see a shown window while DWM keeps the moving frames off screen (#9411).
-        if (_request.FromSecondaryTray && PlatformServices.IsInitialized &&
+        _useDisplayFusionWorkaround = _request.FromSecondaryTray && PlatformServices.IsInitialized &&
+            PlatformServices.Current.Windows.IsDisplayFusionRunning();
+        if (_useDisplayFusionWorkaround &&
             TryGetPlatformHandle()?.Handle is IntPtr handle && handle != IntPtr.Zero &&
             PlatformServices.Current.Windows.SetCaptureCloaked(handle.ToInt64(), true))
         {
@@ -824,7 +827,7 @@ public partial class RegionCaptureWindow : Window
             }
 
             _opened = true;
-            if (_overlayHost == null && PlatformServices.IsInitialized && PlatformServices.Current.Info.IsWindows)
+            if (_useDisplayFusionWorkaround)
             {
                 // Secondary taskbars can move the window repeatedly after it opens (#9411).
                 PositionChanged += OnCapturePositionChanged;
@@ -841,7 +844,7 @@ public partial class RegionCaptureWindow : Window
 
             _ = LoadWindowRegionsAsync();
 
-            string revealStatus = _request.FromSecondaryTray ? "cloak unavailable" : "normal";
+            string revealStatus = "cloak unavailable";
             long inputStart = Environment.TickCount64;
             if (_cloakedHandle != IntPtr.Zero)
             {
@@ -1493,7 +1496,7 @@ public partial class RegionCaptureWindow : Window
             windowBounds.X + (int)Math.Round(point.X * scaling),
             windowBounds.Y + (int)Math.Round(point.Y * scaling));
 
-        if (_editorWorkspace.TranslatePoint(default, this) is Point workspaceOrigin)
+        if (_useDisplayFusionWorkaround && _editorWorkspace.TranslatePoint(default, this) is Point workspaceOrigin)
         {
             yield return new WindowGeometryCheck("Preview workspace origin", _request.ScreenBounds.Location,
                 ToScreen(workspaceOrigin, GetWindowScaling()));
