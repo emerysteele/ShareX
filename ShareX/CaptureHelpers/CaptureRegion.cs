@@ -37,6 +37,8 @@ namespace ShareX
 {
     public class CaptureRegion : CaptureBase
     {
+        internal bool FromSecondaryTray { get; init; }
+
         // Lets the region capture window disappear and the window's title bar finish fading to its active color, which
         // Windows starts when the region capture window closes. Shorter waits failed on Windows 11 because the two white
         // background captures differed.
@@ -93,6 +95,7 @@ namespace ShareX
             AvaloniaRegionCaptureRequest request = new AvaloniaRegionCaptureRequest
             {
                 Screenshot = frozenScreenshot,
+                FromSecondaryTray = FromSecondaryTray,
                 // Screen captures are opaque: Screenshot sets the alpha of every screen capture to 255.
                 ScreenshotIsOpaque = true,
                 ScreenBounds = screenBounds,

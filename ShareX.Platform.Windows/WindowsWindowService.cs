@@ -201,6 +201,12 @@ public sealed unsafe class WindowsWindowService : IWindowService
         }
     }
 
+    public bool SetCaptureCloaked(long windowHandle, bool cloaked)
+    {
+        int value = cloaked ? 1 : 0;
+        return windowHandle != 0 && Win32.DwmSetWindowAttribute((IntPtr)windowHandle, Win32.DWMWA_CLOAK, &value, sizeof(int)) == 0;
+    }
+
     public bool ExcludeFromCapture(long windowHandle) =>
         windowHandle != 0 && Win32.SetWindowDisplayAffinity((IntPtr)windowHandle, Win32.WDA_EXCLUDEFROMCAPTURE);
 

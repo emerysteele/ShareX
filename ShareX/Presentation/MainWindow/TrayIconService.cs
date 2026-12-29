@@ -65,6 +65,7 @@ internal sealed class DesktopTrayIconService : ITrayIconService
     private string? _menuSignature;
     private bool _wasTrayUsable;
     private int _leftClickCount;
+    private bool _secondaryTrayClick;
     private bool _disposed;
     public event Action? RightButtonDown;
     public event Action? RightButtonUp;
@@ -161,6 +162,9 @@ internal sealed class DesktopTrayIconService : ITrayIconService
     }
     private void OnAvaloniaClick(object? sender, EventArgs e) => OnMouseUp(TrayMouseButton.Left);
 
+    private static bool IsSecondaryTray() => PlatformServices.IsInitialized && PlatformServices.Current.Info.IsWindows &&
+        DesktopScreen.FromPoint(CaptureHelpers.GetCursorPosition()) is { Primary: false };
+
     private async void OnMouseUp(TrayMouseButton button)
     {
         switch (button)
@@ -168,7 +172,7 @@ internal sealed class DesktopTrayIconService : ITrayIconService
             case TrayMouseButton.Left:
                 if (ApplicationState.Settings.TrayLeftDoubleClickAction == HotkeyType.None)
                 {
-                    await TaskHelpers.ExecuteJob(ApplicationState.Settings.TrayLeftClickAction);
+                    await TaskHelpers.ExecuteTrayJob(ApplicationState.Settings.TrayLeftClickAction, IsSecondaryTray());
                 }
                 else
                 {
@@ -176,20 +180,21 @@ internal sealed class DesktopTrayIconService : ITrayIconService
 
                     if (_leftClickCount == 1)
                     {
+                        _secondaryTrayClick = IsSecondaryTray();
                         _singleClickTimer.Start();
                     }
                     else
                     {
                         _leftClickCount = 0;
                         _singleClickTimer.Stop();
-                        await TaskHelpers.ExecuteJob(ApplicationState.Settings.TrayLeftDoubleClickAction);
+                        await TaskHelpers.ExecuteTrayJob(ApplicationState.Settings.TrayLeftDoubleClickAction, IsSecondaryTray());
                     }
                 }
                 break;
             case TrayMouseButton.Middle:
                 if (PlatformServices.Current.Tray.MiddleClickSupport.IsSupported)
                 {
-                    await TaskHelpers.ExecuteJob(ApplicationState.Settings.TrayMiddleClickAction);
+                    await TaskHelpers.ExecuteTrayJob(ApplicationState.Settings.TrayMiddleClickAction, IsSecondaryTray());
                 }
                 break;
             case TrayMouseButton.Right:
@@ -205,7 +210,7 @@ internal sealed class DesktopTrayIconService : ITrayIconService
         if (_leftClickCount == 1)
         {
             _leftClickCount = 0;
-            await TaskHelpers.ExecuteJob(ApplicationState.Settings.TrayLeftClickAction);
+            await TaskHelpers.ExecuteTrayJob(ApplicationState.Settings.TrayLeftClickAction, _secondaryTrayClick);
         }
     }
 

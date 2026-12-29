@@ -170,6 +170,9 @@ public interface IWindowService
     /// </summary>
     bool KeepScaleFixed(long windowHandle) => false;
 
+    /// <summary>Temporarily hide a capture window from the compositor while its position settles.</summary>
+    bool SetCaptureCloaked(long windowHandle, bool cloaked) => false;
+
     /// <summary>
     /// A point on the monitor the system takes a spanning window's DPI from: the monitor <paramref name="bounds"/> overlaps
     /// most. Region capture creates its overlay there first, so Avalonia and the system agree on the scale. Elsewhere this is

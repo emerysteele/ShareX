@@ -76,7 +76,13 @@ namespace ShareX
             await ExecuteJob(taskSettings, taskSettings.Job);
         }
 
-        public static async Task ExecuteJob(TaskSettings taskSettings, HotkeyType job, string filePath = null)
+        internal static Task ExecuteTrayJob(HotkeyType job, bool secondaryTray) =>
+            ExecuteJobCore(ApplicationState.DefaultTaskSettings, job, null, secondaryTray);
+
+        public static Task ExecuteJob(TaskSettings taskSettings, HotkeyType job, string filePath = null) =>
+            ExecuteJobCore(taskSettings, job, filePath, false);
+
+        private static async Task ExecuteJobCore(TaskSettings taskSettings, HotkeyType job, string filePath, bool secondaryTray)
         {
             if (job == HotkeyType.None) return;
 
@@ -141,7 +147,7 @@ namespace ShareX
                     new CaptureActiveMonitor().Capture(safeTaskSettings);
                     break;
                 case HotkeyType.RectangleRegion:
-                    new CaptureRegion().Capture(safeTaskSettings);
+                    new CaptureRegion { FromSecondaryTray = secondaryTray }.Capture(safeTaskSettings);
                     break;
                 case HotkeyType.RectangleTransparent:
                     new CaptureRegionTransparent().Capture(safeTaskSettings);

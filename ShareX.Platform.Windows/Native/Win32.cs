@@ -59,6 +59,7 @@ internal static unsafe partial class Win32
     public const int GWL_EXSTYLE = -20;
     public const long WS_EX_TOOLWINDOW = 0x00000080;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    public const int DWMWA_CLOAK = 13;
     public const int DWMWA_CLOAKED = 14;
     public const uint FLASHW_ALL = 3;
     public const uint FLASHW_TIMERNOFG = 12;

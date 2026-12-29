@@ -33,6 +33,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ShareX.AvaloniaUI.Input;
 using ShareX.AvaloniaUI.Theming;
@@ -142,6 +143,12 @@ public partial class RegionCaptureWindow : Window
     private bool _workspaceOwnsScreenshot;
     private bool _closing;
     private bool _opened;
+    private DispatcherTimer? _originTimer;
+    private bool _restoringOrigin;
+    private int _timerCorrections;
+    private IntPtr _cloakedHandle;
+    private long _lastOriginChange;
+    private int _originCorrections;
     private Exception? _startupException;
     private double _appliedPixelScaling;
     private PlatformOverlayWindowHost? _overlayHost;
@@ -275,6 +282,14 @@ public partial class RegionCaptureWindow : Window
             return _completionSource.Task;
         }
 
+        // Let the taskbar see a shown window while DWM keeps the moving frames off screen (#9411).
+        if (_request.FromSecondaryTray && PlatformServices.IsInitialized &&
+            TryGetPlatformHandle()?.Handle is IntPtr handle && handle != IntPtr.Zero &&
+            PlatformServices.Current.Windows.SetCaptureCloaked(handle.ToInt64(), true))
+        {
+            _cloakedHandle = handle;
+        }
+
         Show();
         return _completionSource.Task;
     }
@@ -298,6 +313,9 @@ public partial class RegionCaptureWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _originTimer?.Stop();
+        _cloakedHandle = IntPtr.Zero;
+        PositionChanged -= OnCapturePositionChanged;
         Exception? closeException = _startupException;
 
         try
@@ -705,6 +723,59 @@ public partial class RegionCaptureWindow : Window
         }
     }
 
+    private void OnCapturePositionChanged(object? sender, PixelPointEventArgs e)
+    {
+        // Restore during WM_MOVE, before returning to the dispatcher to draw another frame.
+        RestoreCaptureOrigin(e.Point, fromTimer: false);
+    }
+
+    private void CheckCaptureOrigin(object? sender, EventArgs e)
+    {
+        RestoreCaptureOrigin(Position, fromTimer: true);
+    }
+
+    private void RestoreCaptureOrigin(PixelPoint position, bool fromTimer)
+    {
+        if (_restoringOrigin || _closing || !IsVisible || _request == null)
+        {
+            return;
+        }
+
+        DrawingRectangle bounds = _request.ScreenBounds;
+        PixelPoint expected = new(bounds.X, bounds.Y);
+        if (position == expected)
+        {
+            return;
+        }
+
+        // SetWindowPos can synchronously send another move notification.
+        _restoringOrigin = true;
+        _lastOriginChange = Environment.TickCount64;
+        try
+        {
+            Helpers.EnsureWindowPosition(this, bounds.X, bounds.Y);
+            _originCorrections++;
+            if (fromTimer)
+            {
+                _timerCorrections++;
+            }
+        }
+        finally
+        {
+            _restoringOrigin = false;
+        }
+        if (_closing || Position != expected)
+        {
+            return;
+        }
+
+        DrawingPoint cursor = CaptureHelpers.GetCursorPosition();
+        _lastPhysicalPointerPoint = ClampPoint(ScreenToImage(cursor));
+        _lastPointerPoint = ClampPoint(_lastPhysicalPointerPoint + _keyboardPointerOffset);
+        UpdateToolbarPosition(cursor);
+        UpdateHud(_lastPointerPoint);
+    }
+
     private async void OnOpened(object? sender, EventArgs e)
     {
         try
@@ -727,12 +798,6 @@ public partial class RegionCaptureWindow : Window
                 UpdatePixelTransforms();
             }
 
-            if (_overlayHost == null)
-            {
-                WindowGeometryLog.Record(this, "Region capture", _request.ScreenBounds,
-                    new System.Drawing.Size(_imageWidth, _imageHeight), GetGeometryChecks, trackDpiChanges: true);
-            }
-
             if (_request.CursorBitmap != null)
             {
                 ActivateRegionTool();
@@ -752,7 +817,21 @@ public partial class RegionCaptureWindow : Window
 
             _regionInputSurface.Focus();
 
+            if (_overlayHost == null)
+            {
+                WindowGeometryLog.Record(this, "Region capture", _request.ScreenBounds,
+                    new System.Drawing.Size(_imageWidth, _imageHeight), GetGeometryChecks, trackDpiChanges: true);
+            }
+
             _opened = true;
+            if (_overlayHost == null && PlatformServices.IsInitialized && PlatformServices.Current.Info.IsWindows)
+            {
+                // Secondary taskbars can move the window repeatedly after it opens (#9411).
+                PositionChanged += OnCapturePositionChanged;
+                _originTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(32) };
+                _originTimer.Tick += CheckCaptureOrigin;
+                _originTimer.Start();
+            }
             DrawingPoint cursorPosition = CaptureHelpers.GetCursorPosition();
             _lastPointerPoint = ClampPoint(ScreenToImage(cursorPosition));
             _lastPhysicalPointerPoint = _lastPointerPoint;
@@ -762,7 +841,50 @@ public partial class RegionCaptureWindow : Window
 
             _ = LoadWindowRegionsAsync();
 
-            int inputDelay = Math.Max(0, RegionCaptureOptions.InputDelay);
+            string revealStatus = _request.FromSecondaryTray ? "cloak unavailable" : "normal";
+            long inputStart = Environment.TickCount64;
+            if (_cloakedHandle != IntPtr.Zero)
+            {
+                // DisplayFusion #9411 traces show five moves with gaps longer than 250 ms.
+                // Allow a longer gap once movement starts, with a deadline for other taskbars.
+                const int maxHiddenMs = 2000;
+                _lastOriginChange = inputStart;
+                while (!_closing && _cloakedHandle != IntPtr.Zero)
+                {
+                    long now = Environment.TickCount64;
+                    int quietPeriodMs = _originCorrections switch
+                    {
+                        0 => 250,
+                        < 5 => 650,
+                        _ => 64
+                    };
+                    if (now - inputStart >= maxHiddenMs || now - _lastOriginChange >= quietPeriodMs)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(32);
+                }
+
+                if (_closing || _cloakedHandle == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                RestoreCaptureOrigin(Position, fromTimer: true);
+                if (!PlatformServices.Current.Windows.SetCaptureCloaked(_cloakedHandle.ToInt64(), false))
+                {
+                    CancelCapture();
+                    return;
+                }
+
+                _cloakedHandle = IntPtr.Zero;
+                revealStatus = $"hidden {Environment.TickCount64 - inputStart} ms, {_originCorrections} moves before reveal";
+                Activate();
+                _regionInputSurface.Focus();
+            }
+
+            int inputDelay = (int)Math.Max(0, RegionCaptureOptions.InputDelay - (Environment.TickCount64 - inputStart));
             if (inputDelay > 0)
             {
                 await Task.Delay(inputDelay);
@@ -771,6 +893,16 @@ public partial class RegionCaptureWindow : Window
             if (!_closing)
             {
                 _keyboardInputEnabled = true;
+            }
+
+            if (!_closing && _originTimer != null)
+            {
+                await Task.Delay(1000);
+                if (!_closing && IsVisible)
+                {
+                    WindowGeometryLog.Record(this, $"Region capture ({revealStatus}, {_originCorrections - _timerCorrections} immediate, {_timerCorrections} timer)", _request.ScreenBounds,
+                        new System.Drawing.Size(_imageWidth, _imageHeight), GetGeometryChecks, trackDpiChanges: true);
+                }
             }
         }
         catch (Exception ex)
@@ -1361,6 +1493,12 @@ public partial class RegionCaptureWindow : Window
             windowBounds.X + (int)Math.Round(point.X * scaling),
             windowBounds.Y + (int)Math.Round(point.Y * scaling));
 
+        if (_editorWorkspace.TranslatePoint(default, this) is Point workspaceOrigin)
+        {
+            yield return new WindowGeometryCheck("Preview workspace origin", _request.ScreenBounds.Location,
+                ToScreen(workspaceOrigin, GetWindowScaling()));
+        }
+
         if (_captureToolbar.IsVisible && _captureToolbar.TranslatePoint(new Point(_captureToolbar.Bounds.Width / 2, 0), this) is Point toolbarTop)
         {
             DrawingPoint saved = _request.RegionCaptureOptions.ToolbarPosition;
@@ -1685,6 +1823,16 @@ public partial class RegionCaptureWindow : Window
 
     private void OnCaptureHostKeyDown(object? sender, KeyEventArgs e)
     {
+        if (_cloakedHandle != IntPtr.Zero)
+        {
+            e.Handled = true;
+            if (e.Key == Key.Escape)
+            {
+                CancelCapture();
+            }
+            return;
+        }
+
         // Modifier keys alone are not an interaction, e.g. holding Shift while moving to another monitor.
         if (_keyboardInputEnabled && e.Key is not (Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl or
             Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin))
@@ -1713,6 +1861,12 @@ public partial class RegionCaptureWindow : Window
 
     private void OnCaptureHostPointerPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (_cloakedHandle != IntPtr.Zero)
+        {
+            e.Handled = true;
+            return;
+        }
+
         _captureToolbarFollowsPointer = false;
 
         if (_regionToolActive || _closing || _request == null || !IsEditorWorkspaceSource(e.Source))
